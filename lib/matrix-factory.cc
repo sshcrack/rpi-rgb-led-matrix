@@ -14,6 +14,7 @@
 // along with this program.  If not, see <http://gnu.org/licenses/gpl-2.0.txt>
 
 #include "matrix-factory.h"
+#include <stdio.h>
 #include <string.h>
 #include <iostream>
 
@@ -29,10 +30,9 @@ namespace rgb_matrix
     {
         RGBMatrixBase *result = nullptr;
 
-#ifdef ENABLE_EMULATOR
         if (options.use_emulator)
         {
-            // Create an emulator
+            // Create an emulator (nullptr without emulator support)
             result = EmulatorMatrix::Create(options.led_options, options.emulator_options);
         }
         else
@@ -40,10 +40,6 @@ namespace rgb_matrix
             // Create a real hardware matrix
             result = RGBMatrix::CreateFromOptions(options.led_options, options.runtime_options);
         }
-#else
-        result = RGBMatrix::CreateFromOptions(options.led_options, options.runtime_options);
-
-#endif
 
         return result;
     }
@@ -52,55 +48,72 @@ namespace rgb_matrix
                                               MatrixFactory::Options *options,
                                               bool remove_consumed_flags)
     {
-        if (!options)
+        if (!options || !argc || !argv || !*argv)
             return false;
 
-        // First, check for --led-emulator flag
+        // Handle --led-emulator (and --led-no-emulator) ourselves. Consumed
+        // flags are removed by compacting argv, so later parsers and the
+        // program never see a leftover placeholder argument.
+        char **args = *argv;
+        int kept = (*argc > 0) ? 1 : 0;
         for (int i = 1; i < *argc; ++i)
         {
-            if (strcmp((*argv)[i], "--led-emulator") == 0)
+            bool consumed = false;
+            if (args[i] && strcmp(args[i], "--led-emulator") == 0)
             {
                 options->use_emulator = true;
-                if (remove_consumed_flags)
-                {
-                    // Very unclean way of doing this, but it works
-                    (*argv)[i] = "";
-                }
+                consumed = true;
             }
+            else if (args[i] && strcmp(args[i], "--led-no-emulator") == 0)
+            {
+                options->use_emulator = false;
+                consumed = true;
+            }
+            if (!consumed || !remove_consumed_flags)
+                args[kept++] = args[i];
         }
-
-        // Parse options for the appropriate matrix type
-        bool result = true;
-        rgb_matrix::RuntimeOptions *rt_options = &options->runtime_options;
-
-        result &= rgb_matrix::ParseOptionsFromFlags(argc, argv, &options->led_options, rt_options, remove_consumed_flags);
-#ifdef ENABLE_EMULATOR
-        if (options->use_emulator)
+        if (remove_consumed_flags)
         {
-            // Parse emulator-specific options
-            result &= rgb_matrix::ParseEmulatorOptionsFromFlags(argc, argv, &options->emulator_options, remove_consumed_flags);
+            for (int i = kept; i < *argc; ++i)
+                args[i] = nullptr;
+            *argc = kept;
         }
-#endif
 
-        return result;
+        // Always consume the --led-emulator-* flags so they are accepted (and
+        // checked for typos) even when running on hardware or in a build
+        // without emulator support.
+        if (!rgb_matrix::ParseEmulatorOptionsFromFlags(argc, argv, &options->emulator_options, remove_consumed_flags))
+            return false;
+        if (options->use_emulator && !EmulatorMatrix::Supported())
+        {
+            fprintf(stderr, "--led-emulator given, but the rgbmatrix library was built without emulator support (ENABLE_EMULATOR).\n");
+            return false;
+        }
+
+        // Core --led-* flags apply to hardware and emulator alike.
+        return rgb_matrix::ParseOptionsFromFlags(argc, argv, &options->led_options,
+                                                 &options->runtime_options,
+                                                 remove_consumed_flags);
     }
 
     void MatrixFactory::PrintMatrixFactoryFlags(FILE *out, const MatrixFactory::Options &defaults)
     {
         fprintf(out, "The following flags are available for RGB matrix configuration:\n");
-        fprintf(out, "General matrix selection:\n");
-
-#ifdef ENABLE_EMULATOR
-        fprintf(out, "\t--led-emulator          : Use emulator instead of actual hardware\n\n");
-#endif
+        if (EmulatorMatrix::Supported())
+        {
+            fprintf(out, "General matrix selection:\n");
+            fprintf(out, "\t--led-emulator          : Use emulator instead of actual hardware (Default: %s)\n\n",
+                    defaults.use_emulator ? "on" : "off");
+        }
         // Print both sets of options
         fprintf(out, "Hardware matrix options:\n");
         rgb_matrix::PrintMatrixFlags(out, defaults.led_options, defaults.runtime_options);
 
-#ifdef ENABLE_EMULATOR
-        fprintf(out, "\nEmulator options:\n");
-        rgb_matrix::PrintEmulatorFlags(out, defaults.emulator_options);
-#endif
+        if (EmulatorMatrix::Supported())
+        {
+            fprintf(out, "\nEmulator options:\n");
+            rgb_matrix::PrintEmulatorFlags(out, defaults.emulator_options);
+        }
     }
 
 } // namespace rgb_matrix

@@ -1,3 +1,346 @@
+rpi-rgb-led-matrix (sshcrack fork)
+==================================
+
+> **This README has two parts.** The first part documents this fork: the
+> emulator, `MatrixFactory`, the CMake/vcpkg package and the other additions.
+> The second part, starting at [Upstream README](#upstream-readme), is the
+> original README of [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix),
+> kept as is. It covers wiring, panels, flags and troubleshooting.
+>
+> Like upstream, this library is licensed under the GPL 2.0 or later (see
+> [below](#upstream-readme) and [COPYING](./COPYING)).
+
+## About this fork
+
+This is a fork of [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix)
+that adds the following to the upstream library:
+
+  * **An emulator.** `EmulatorMatrix` implements the same `RGBMatrixBase`
+    interface as the hardware `RGBMatrix`, so you can develop and test on a
+    desktop without a Raspberry Pi or panels. One portable core runs on Linux
+    and Windows; it can show frames in an optional SDL2 window, write them to a
+    file, hand them to a callback, or run headless. It applies pixel mappers, so
+    the canvas matches the real panel (see
+    [Using the emulator in code](#using-the-emulator-in-code)).
+  * **`MatrixFactory`**, which picks hardware or emulator at runtime from the
+    `--led-emulator` command line flag.
+  * **A CMake build** that produces a shared library and installs a CMake
+    package (`find_package(rpi-rgb-led-matrix)`). It works with vcpkg.
+  * **Bulk RGB frame writes and reads** (`SetRGB()`, `GetRGB()`; see
+    [below](#bulk-rgb-frame-writes-and-reads)).
+  * `ContentStreamer` additions, such as peeking at the next frame.
+  * **A [cross-compilation guide](#cross-compiling-for-the-raspberry-pi)** for
+    building on a desktop and running on the Pi.
+
+The fork is regularly synced with upstream, so upstream features such as
+Raspberry Pi 5 support and frame sequences are available here too.
+
+### Getting started
+
+#### Building on the Raspberry Pi (hardware only)
+
+The upstream Makefile build still works:
+
+```
+make -C examples-api-use
+sudo examples-api-use/demo -D0
+```
+
+Or use CMake to build and install the shared library:
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+sudo cmake --install build
+```
+
+#### Building with the emulator on Linux
+
+The emulator core has no dependencies. For the emulator window, install SDL2
+first (on Debian/Ubuntu: `sudo apt install libsdl2-dev`), then:
+
+```
+cmake -S . -B build -DENABLE_EMULATOR=ON -DBUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The window is included when SDL2 is found. Pass `-DENABLE_EMULATOR_SDL=OFF` to
+build only the headless emulator (render workers, previews, tests), or
+`-DENABLE_EMULATOR_SDL=ON` to fail if SDL2 is missing.
+
+You can also build with Make, using `make ENABLE_EMULATOR=1`
+(`ENABLE_EMULATOR_SDL=0` leaves out the window). This also builds
+`examples/emulator-demo`, which you can run with:
+
+```
+examples/emulator-demo --led-emulator --led-emulator-scale=8
+```
+
+A build with `ENABLE_EMULATOR=ON` still contains the hardware backend. A program
+only uses the emulator when `--led-emulator` is passed or
+`MatrixFactory::Options::use_emulator` is set.
+
+The headers are the same with and without `ENABLE_EMULATOR`, so programs need no
+`#ifdef` to use the emulator API. Against a library built without the emulator,
+`EmulatorMatrix::Create()` returns `nullptr` and `--led-emulator` fails with an
+error, while `--led-emulator-*` flags are still accepted.
+`EmulatorMatrix::Supported()` tells at runtime whether the library has the
+emulator, and `matrix->AsEmulator()` gives the `EmulatorMatrix` or `nullptr` for
+a hardware matrix, so no cast is needed.
+
+#### Building on Windows (emulator only)
+
+Native Windows builds have no hardware backend, and configuring without
+`-DENABLE_EMULATOR=ON` fails. They use the same emulator core as Linux and
+provide `Canvas`, `FrameCanvas`, `EmulatorMatrix`, graphics/font, and
+content-streaming APIs without GPIO. They are headless by default and meant for
+desktop render workers, previews and tests; `-DENABLE_EMULATOR_SDL=ON` adds the
+SDL2 window.
+
+```powershell
+cmake -S . -B build -DENABLE_EMULATOR=ON -DBUILD_TESTS=ON
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+#### Cross-compiling for the Raspberry Pi
+
+Compiling a large program on the Pi itself can take minutes per change,
+especially on a Pi 3. Cross-compiling on a desktop takes seconds, and together
+with the emulator it lets you iterate quickly and only copy finished binaries to
+the Pi.
+
+You need two things: an aarch64 cross compiler, and a sysroot (a copy of the
+Pi's `/lib`, `/usr/lib` and `/usr/include`) so you link against the same
+libraries the Pi has.
+
+**1. Get a toolchain and sysroot.** There are two ways.
+
+*Quick start: a prebuilt bundle.* The bundle used by
+[led-matrix](https://github.com/sshcrack/led-matrix) contains GCC 12.2.0 for
+aarch64, a Raspberry Pi OS Bookworm 64-bit sysroot (glibc 2.36) and a CMake
+toolchain file, `PI.cmake` (about 1.8 GB unpacked):
+
+```
+mkdir -p ~/pi-cross && cd ~/pi-cross
+wget https://github.com/sshcrack/led-matrix/releases/download/v0.0.1-beta/cross-compile.tar.xz
+wget https://github.com/sshcrack/led-matrix/releases/download/v0.0.1-beta/cross-compile.tar.xz.sha512
+echo "$(cat cross-compile.tar.xz.sha512)  cross-compile.tar.xz" | sha512sum -c
+tar -xf cross-compile.tar.xz && rm cross-compile.tar.xz*
+```
+
+Binaries built with this sysroot run on 64-bit Raspberry Pi OS Bookworm or
+newer.
+
+*Your own setup: toolchain plus a sysroot copied from your Pi.* Use this if
+your Pi runs a different OS version, is 32-bit, or has extra libraries
+installed that you want to link against. The toolchain in the bundle comes from
+[abhiTronix/raspberry-pi-cross-compilers](https://github.com/abhiTronix/raspberry-pi-cross-compilers),
+which has prebuilt toolchains for every Pi and OS version. Its wiki explains
+the whole setup:
+
+  * [Installing the 64-bit cross compiler](https://github.com/abhiTronix/raspberry-pi-cross-compilers/wiki/64-Bit-Cross-Compiler-Installation-Instructions)
+  * [CMake usage guide with an rsynced sysroot](https://github.com/abhiTronix/raspberry-pi-cross-compilers/wiki/Raspberry-Pi-GCC-Cross-Compiler-ARM-Toolchains-CMake-Usage-Guide):
+    copies `/lib`, `/usr/lib` and `/usr/include` from your Pi, fixes the
+    symlinks, and gives you the `PI.cmake` toolchain file used below.
+
+The bundle above was made the same way and still contains the helper scripts:
+`rsync.sh` refreshes `rootfs/` from a Pi called `ledmat` (change the host name
+to yours) and runs `sysroot-relativelinks.py` to fix the symlinks.
+
+*Using vcpkg dependencies.* If your project gets its dependencies from vcpkg,
+see [How to use vcpkg with cross-compilation](https://github.com/abhiTronix/raspberry-pi-cross-compilers/discussions/123).
+It adds an `arm64-rpi` triplet and chainloads `PI.cmake` from vcpkg's toolchain
+file. The bundle's `PI.cmake` already includes the change described there.
+
+**2. Build with the toolchain file.**
+
+```
+cmake -S . -B build-pi -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE=$HOME/pi-cross/PI.cmake
+cmake --build build-pi -j
+file build-pi/librpi-rgb-led-matrix.so   # should say "ARM aarch64"
+```
+
+**3. Copy it to the Pi** and run it there as usual, for example with
+`scp` or `rsync`. To use the library from your own cross-compiled project,
+either add this repository as a subdirectory or install it into the sysroot
+with `cmake --install build-pi --prefix $HOME/pi-cross/rootfs/usr/local` and
+pass the same toolchain file to your project; `find_package` then finds it
+as described [below](#using-the-library-from-your-own-cmake-project). The Pi
+also needs `librpi-rgb-led-matrix.so` at runtime, so copy it to
+`/usr/local/lib` there and run `sudo ldconfig`.
+
+For a complete setup with vcpkg dependencies, CMake presets and `.deb`
+packaging, see how [led-matrix](https://github.com/sshcrack/led-matrix) does it:
+its `cross-compile` preset in `CMakePresets.json`, `cmake/PI.cmake` (downloads
+the bundle automatically on first configure) and the `arm64-rpi` vcpkg triplet
+in `cmake/triplets/`.
+
+#### CMake options
+
+Option            | Default | Description
+:---------------- | :------ | :-----------
+`ENABLE_EMULATOR` | `OFF`   | Build the emulator core (no dependencies). Required on Windows.
+`ENABLE_EMULATOR_SDL` | `ON` if SDL2 is found (not on Windows) | Add the SDL2 emulator window.
+`BUILD_TESTS`     | `OFF`   | Build the regression, streaming and emulator tests (run with `ctest`).
+
+#### Using the library from your own CMake project
+
+After `cmake --install`, or when the library is provided through vcpkg:
+
+```cmake
+find_package(rpi-rgb-led-matrix CONFIG REQUIRED)
+target_link_libraries(my-app PRIVATE rpi_rgb_led_matrix::rpi-rgb-led-matrix)
+```
+
+The package also sets `RPI_RGB_LED_MATRIX_FONTS_DIR` to the installed
+`fonts/` directory. If the library was built with the SDL emulator, the package
+looks up SDL2 for you, and `ENABLE_EMULATOR` is defined for consumers. That
+define only tells whether the emulator is supported; the headers don't depend on
+it.
+
+#### Using the emulator in code
+
+Create the matrix through `MatrixFactory` so the same binary can run on hardware
+or in the emulator:
+
+```c++
+#include "matrix-factory.h"
+#include "graphics.h"
+
+using namespace rgb_matrix;
+
+int main(int argc, char *argv[]) {
+  MatrixFactory::Options options;
+  options.led_options.rows = 32;
+  options.led_options.cols = 64;
+  if (!MatrixFactory::ParseOptionsFromFlags(&argc, &argv, &options)) {
+    MatrixFactory::PrintMatrixFactoryFlags(stderr, options);
+    return 1;
+  }
+
+  RGBMatrixBase *matrix = MatrixFactory::CreateMatrix(options);
+  if (matrix == nullptr) return 1;
+
+  FrameCanvas *offscreen = matrix->CreateFrameCanvas();
+  for (int frame = 0; frame < 600; ++frame) {
+    offscreen->Fill(0, 0, 0);
+    DrawCircle(offscreen, frame % offscreen->width(), offscreen->height() / 2,
+               8, Color(255, 0, 0));
+    offscreen = matrix->SwapOnVSync(offscreen);
+  }
+  delete matrix;
+}
+```
+
+Run it on hardware as usual, or pass `--led-emulator` to use the emulator. No
+emulator-specific code is needed: the emulator has no refresh thread, so
+`SwapOnVSync()` shows each frame on the calling thread (window and/or frame
+export). With a window it also blocks until the next refresh, like hardware, at
+`--led-emulator-refresh` Hz divided by `framerate_fraction`. Headless emulators
+don't wait, so render workers run at full speed. Pass
+`--led-emulator-hardware-timing` to pace them too.
+
+On hardware, writes to the displayed canvas (through `matrix->SetPixel()` or
+the `FrameCanvas` pointer of the displayed canvas) show up on the next refresh by
+themselves. The emulator has no refresh thread, so they show up on the next
+`SwapOnVSync()` (`SwapOnVSync(nullptr)` keeps the displayed canvas) or
+`EmulatorMatrix::Render()` call. `Render()` shows the current frame without
+swapping or waiting. It does nothing if that frame is already shown, so calling
+it after a swap is harmless.
+
+The
+emulator takes these extra flags. Like the other `--led-*` flags, value flags
+accept both `--flag=value` and `--flag value`, and boolean flags can be negated
+with `no-` (e.g. `--led-emulator-no-headless`). The `--led-emulator-*` flags are
+accepted even without `--led-emulator`, so one command line works for both
+hardware and emulator runs. Misspelled emulator flags produce a warning, and
+invalid values (e.g. `--led-emulator-scale=0`) make parsing fail.
+
+Flag                                  | Description
+:------------------------------------ | :-----------
+`--led-emulator`                      | Use the emulator instead of GPIO hardware (`--led-no-emulator` turns it off again).
+`--led-emulator-scale=<n>`            | Window scale factor (default 10).
+`--led-emulator-title=<title>`        | Window title.
+`--led-emulator-refresh=<hz>`         | Refresh rate that swaps are paced to (default 60).
+`--led-emulator-hardware-timing`      | Pace swaps even when headless.
+`--led-emulator-headless`             | No window. The default in builds without the SDL window, where `--led-emulator-no-headless` warns and runs headless.
+`--led-emulator-frame-export=<path>`  | Write each shown frame to `<path>`.
+`--led-emulator-physical-layout`      | Show frames in physical panel layout instead of the mapped image, to debug `--led-pixel-mapper` configs.
+
+Programs that embed the emulator (previews, streaming, tests) can get frames
+in-process instead of polling the export file:
+
+```c++
+emulator->SetFrameCallback([](const uint8_t *rgb, int width, int height) {
+  // Packed row-major RGB888, brightness applied, valid only during the call.
+});
+```
+
+The callback runs for every shown frame, on the thread that calls
+`SwapOnVSync()` or `Render()`, alongside the window and the frame export. It
+must not call `SwapOnVSync()`, `Render()` or `SetFrameCallback()` itself.
+
+The frame export file holds the width and height as two native-endian `uint32`
+values, followed by `width * height` RGB888 pixels in row-major order, with
+brightness applied. The emulator writes to `<path>.tmp` and then renames it, so
+readers never see a half-written frame.
+
+The emulator applies `--led-pixel-mapper` (and `ApplyPixelMapper()`) like
+hardware, so `width()`, `height()` and canvas coordinates match a real panel
+with the same options. Like on hardware, the pixels stay in the physical panel
+layout (`cols * chain_length` by `rows * parallel`), so a mapper applied later
+rearranges what is already drawn. The window and frame export show the visible
+(mapped) image; `--led-emulator-physical-layout` shows the pixels as they sit on
+the chained panels instead. The emulator doesn't emulate multiplexing, which
+only describes panel wiring, or GPIO-specific options such as
+`--led-slowdown-gpio`.
+
+## Bulk RGB frame writes and reads
+
+`FrameCanvas::SetRGB(x, y, width, height, rgb)` accepts packed, row-major RGB888
+bytes (`width * height * 3` bytes). Full-canvas writes use a grouped GPIO bitplane
+converter; partial or clipped rectangles retain the scalar clipping behavior.
+`SetPixels()` uses the same fast path for `Color` arrays. Source data is consumed
+synchronously and can be reused after the call returns. The emulator writes
+straight into its software framebuffer.
+
+The conversion retains brightness, CIE1931 correction, RGB ordering, inverse
+colors, PWM depth, pixel mappers and aliased-pixel ordering. Hardware `GetPixel()`
+readback lazily builds an exact inverse-color lookup on demand; ordinary writes
+do not build the readback tables or read pixels.
+
+`FrameCanvas::GetRGB(x, y, width, height, rgb)` is the reverse: it writes the
+rectangle as packed RGB888 to `rgb`, with exactly the values `GetPixel()`
+returns; pixels outside the canvas or not mapped to the panel read as black.
+Full-canvas reads decode the bitplanes grouped by GPIO word, like `SetRGB()`,
+and build the inverse lookup once per call. On a Raspberry Pi 3 a full read is
+1.4-3.6x faster than a `GetPixel()` loop (128x64: 2.5 ms -> 1.8 ms; with
+mappers 3.4 ms -> 1.4 ms) and costs about as much as `SetRGB()`. The emulator
+copies its RGB buffer directly. `bulk-readback-test` checks both against a
+`GetPixel()` loop, and `bulk-readback-test bench` prints the timings.
+
+With `BUILD_TESTS=ON`, `bulk-framebuffer-test` compares serialized bitplanes with
+scalar writes across panel layouts, mappings, brightness and color settings. Run
+`./build/bulk-framebuffer-test --benchmark` for isolated full-frame write/readback
+timings without opening GPIO. This measures conversion cost, not panel refresh
+rate or whole-application FPS.
+
+<!-- ======================= END OF FORK README ======================= -->
+
+---
+
+<a id="upstream-readme"></a>
+
+> ⬇️ **Upstream README.** Everything below comes from
+> [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix)
+> and applies to this fork too. The fork-specific documentation is
+> [above](#about-this-fork).
+
+<!-- ===================== START OF UPSTREAM README ==================== -->
+
 Controlling RGB LED display with Raspberry Pi GPIO
 ==================================================
 
@@ -25,26 +368,6 @@ Yes, you are also allowed to use
 this code under the [GNU General Public License Version 3.0](http://www.gnu.org/licenses/gpl-3.0.txt)
 which allows linking with Apache 2.0 code and LGPL-3.0 code.
 
-## Bulk RGB frame writes
-
-`FrameCanvas::SetRGB(x, y, width, height, rgb)` accepts packed, row-major RGB888
-bytes (`width * height * 3` bytes). Full-canvas writes use a grouped GPIO bitplane
-converter; partial or clipped rectangles retain the scalar clipping behavior.
-`SetPixels()` uses the same fast path for `Color` arrays. Source data is consumed
-synchronously and can be reused after the call returns. Both emulator backends
-preserve their software framebuffer behavior.
-
-The conversion retains brightness, CIE1931 correction, RGB ordering, inverse
-colors, PWM depth, pixel mappers and aliased-pixel ordering. Hardware `GetPixel()`
-readback lazily builds an exact inverse-color lookup on demand; ordinary writes
-do not build the readback tables or read pixels.
-
-With `BUILD_TESTS=ON`, `bulk-framebuffer-test` compares serialized bitplanes with
-scalar writes across panel layouts, mappings, brightness and color settings. Run
-`./build/bulk-framebuffer-test --benchmark` for isolated full-frame write/readback
-timings without opening GPIO. This measures conversion cost, not panel refresh
-rate or whole-application FPS.
-
 ## Discourse discussion group
 
 **If you'd like help, please do not file a bug, use the discussion board instead:**
@@ -66,21 +389,6 @@ use the demo binary provided here which provides some useful examples.
 Check out [utils/ directory for some ready-made tools](./utils) to get started
 using the library, or the [examples-api-use/](./examples-api-use) directory if
 you want to get started programming your own utils.
-
-### Native Windows headless emulator
-
-CMake supports a native Windows headless emulator for desktop render workers,
-previews, and tests. It provides `Canvas`, `FrameCanvas`, `EmulatorMatrix`,
-graphics/font, and content-streaming APIs without Raspberry Pi GPIO or SDL.
-Physical HUB75 output remains Raspberry-Pi-only.
-
-```powershell
-cmake -S . -B build -DENABLE_EMULATOR=ON -DBUILD_TESTS=ON
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-```
-
-Linux `ENABLE_EMULATOR=ON` continues to use the SDL emulator.
 
 Panels supported
 ----------------

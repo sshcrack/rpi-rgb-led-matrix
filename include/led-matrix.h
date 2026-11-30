@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "canvas.h"
+#include "refresh-timing.h"
 #include "pixel-mapper.h"
 #include "graphics.h"
 
@@ -38,6 +39,7 @@
 
 namespace rgb_matrix {
 class RGBMatrix;
+class EmulatorMatrix;
 class FrameCanvas;   // Canvas for Double- and Multibuffering
 struct RuntimeOptions;
 
@@ -56,6 +58,10 @@ public:
   virtual void set_luminance_correct(bool on) = 0;
   virtual bool luminance_correct() const = 0;
   virtual bool StartRefresh() = 0;
+
+  // Returns this matrix as an EmulatorMatrix (see emulator.h), or nullptr
+  // for a hardware matrix. Use it instead of casting.
+  virtual EmulatorMatrix *AsEmulator() { return nullptr; }
 };
 
 // The RGB matrix provides the framebuffer and the facilities to constantly
@@ -325,6 +331,17 @@ public:
   // Returns the bitmap of all GPIO input pins.
   uint64_t AwaitInputChange(int timeout_ms);
 
+  // Timing of the refresh thread (see refresh-timing.h): copies the
+  // cumulative counters into *out. Returns false when there is no hardware
+  // refresh thread (not started yet, or the emulator).
+  bool GetRefreshTiming(RefreshTiming *out) const;
+
+  // Changes the refresh limit (Options::limit_refresh_rate_hz) at runtime; 0
+  // or less removes it. With a limit every refresh is padded (dark) to the
+  // same period, so brightness stays constant when bus contention stretches
+  // the refresh, as long as it still fits the period.
+  void SetRefreshLimit(int limit_refresh_hz);
+
   // Request user writable GPIO bits.
   // This allows to request a bitmap of GPIO-bits to be used by the user for
   // writing.
@@ -408,6 +425,12 @@ public:
   virtual bool GetPixel(int x, int y, uint8_t *red, uint8_t *green, uint8_t *blue) const;
   // Packed, row-major RGB888. Like SetPixels, clipped rectangles are supported.
   void SetRGB(int x, int y, int width, int height, const uint8_t *rgb);
+  // The reverse of SetRGB(): writes the rectangle as packed, row-major RGB888
+  // (width * height * 3 bytes) to `rgb`, with the same values GetPixel()
+  // returns. Pixels outside the canvas or not mapped to the panel read as
+  // black. A full-canvas read decodes the framebuffer in one pass, much
+  // faster than calling GetPixel() for every pixel.
+  void GetRGB(int x, int y, int width, int height, uint8_t *rgb) const;
   virtual void SetPixels(int x, int y, int width, int height,
                          Color *colors);
   virtual void Clear();
