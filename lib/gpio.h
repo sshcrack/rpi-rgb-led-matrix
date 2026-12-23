@@ -78,23 +78,14 @@ public:
     delay();
   }
 
-  // Shift only the pixel data here. Address, strobe and the final clock
-  // clear retain the normal GPIO slowdown in both modes.
+  // Clock in one row of pixel data.
+  // The spacing between edges must come from writes to the GPIO peripheral, as
+  // in delay(). GPIO writes are posted: the CPU continues before they reach the
+  // pins, so a CPU-side delay does not separate them. When the bus stalls,
+  // queued data and clock edges then arrive back to back and the panel latches
+  // corrupted pixels.
   inline void ShiftRow(const gpio_bits_t *row, int columns, gpio_bits_t mask,
                        gpio_bits_t clock) {
-#if defined(__aarch64__) && !defined(ENABLE_WIDE_GPIO_COMPUTE_MODULE)
-    if (cpu_pacing_) {
-      for (int col = 0; col < columns; ++col) {
-        const gpio_bits_t value = row[col];
-        WriteClrBits(~value & mask);
-        WriteSetBits(value & mask);
-        Pi3ClockDelay();
-        WriteSetBits(clock);
-        Pi3ClockDelay();
-      }
-      return;
-    }
-#endif
     for (int col = 0; col < columns; ++col) {
       WriteMaskedBits(row[col], mask);
       SetBits(clock);
@@ -109,19 +100,6 @@ public:
   static bool IsPi5Family();
 
 private:
-#if defined(__aarch64__) && !defined(ENABLE_WIDE_GPIO_COMPUTE_MODULE)
-  bool cpu_pacing_ = false;
-
-  // Measured on Cortex-A53 at 1.2 GHz with slowdown 3. Replace three
-  // dummy bus writes per half-clock with a register-only delay. The memory
-  // clobber keeps the MMIO stores on their respective sides of the delay.
-  static inline void Pi3ClockDelay() {
-    unsigned count = 24;
-    asm volatile("1: subs %w0, %w0, #1\n\tb.ne 1b"
-                 : "+r"(count) : : "cc", "memory");
-  }
-#endif
-
   inline void delay() const {
 #if LED_MATRIX_ALLOW_BARRIER_DELAY
     if (slowdown_ == -1) {

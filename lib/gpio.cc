@@ -17,7 +17,6 @@
 #include <inttypes.h>
 
 #include "gpio.h"
-#include "pi3-pacing.h"
 
 #include <assert.h>
 #include <fcntl.h>
@@ -441,20 +440,12 @@ static bool mmap_all_bcm_registers_once() {
 
 bool GPIO::Init(int slowdown) {
   slowdown_ = slowdown;
-#if defined(__aarch64__) && !defined(ENABLE_WIDE_GPIO_COMPUTE_MODULE)
-  // GetPiModel() intentionally treats unknown boards as Pi 3. Require a
-  // positive board and clock match for instruction-timed GPIO.
-  const char *request = getenv("RGB_MATRIX_PI3_CPU_PACING");
-  cpu_pacing_ = false;
-  if (request && slowdown == 3) {
-    char model[128], max_khz[32];
-    ReadTextFileToBuffer(model, sizeof(model), "/proc/device-tree/model");
-    ReadTextFileToBuffer(max_khz, sizeof(max_khz),
-                         "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq");
-    cpu_pacing_ = internal::Pi3PacingSelected(slowdown, request, model, max_khz);
-    if (cpu_pacing_) fprintf(stderr, "Using Pi 3B CPU-paced pixel clock.\n");
+  // Removed after v0.2.5: it corrupted pixels, see ShiftRow().
+  const char *pacing = getenv("RGB_MATRIX_PI3_CPU_PACING");
+  if (pacing && strcmp(pacing, "1") == 0) {
+    fprintf(stderr, "RGB_MATRIX_PI3_CPU_PACING was removed because it corrupts "
+            "pixels; using the normal GPIO clock.\n");
   }
-#endif
 
   GetPiModel();  // Make sure detection ran, then report what went wrong.
   if (!s_pi_model_diagnostics.empty()) {
