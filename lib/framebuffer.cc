@@ -33,6 +33,7 @@
 #include <algorithm>
 
 #include "gpio.h"
+#include "light-compensation.h"
 #include "rp1/rp1_pio_backend.h"
 #include "rp1/rp1_rio_backend.h"
 #include "../include/graphics.h"
@@ -1101,7 +1102,12 @@ void Framebuffer::CopyFrom(const FramebufferInterface *other) {
   memcpy(bitplane_buffer_, hardware->bitplane_buffer_, buffer_size_);
 }
 
-void Framebuffer::DumpToMatrix(GPIO *io, int pwm_low_bit) {
+/* static */ bool Framebuffer::SetScaledPulses(bool on) {
+  return sOutputEnablePulser != NULL && sOutputEnablePulser->SetScaledPulses(on);
+}
+
+void Framebuffer::DumpToMatrix(GPIO *io, int pwm_low_bit,
+                               LightCompensation *light) {
   if (Rp1RioIsActive()) {
     Rp1RioDumpFramebuffer(this, pwm_low_bit);
     return;
@@ -1150,6 +1156,9 @@ void Framebuffer::DumpToMatrix(GPIO *io, int pwm_low_bit) {
                : ((row_loop - half_double) << 1) + 1);
     }
 
+    const bool scaled = light != NULL && light->enabled();
+    const int level = scaled ? light->Next(d_row, GetMicrosecondCounter()) : 0;
+
     // Rows can't be switched very quickly without ghosting, so we do the
     // full PWM of one row before switching rows.
     for (int b = start_bit; b < kBitPlanes; ++b) {
@@ -1169,7 +1178,11 @@ void Framebuffer::DumpToMatrix(GPIO *io, int pwm_low_bit) {
       io->ClearBits(h.strobe);
 
       // Now switch on for the sleep time necessary for that bit-plane.
-      sOutputEnablePulser->SendPulse(b);
+      if (scaled) {
+        sOutputEnablePulser->SendScaledPulse(b, level);
+      } else {
+        sOutputEnablePulser->SendPulse(b);
+      }
     }
   }
 }

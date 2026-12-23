@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(rpi-rgb-led-matrix VERSION 0.2.6 LANGUAGES C CXX)
+project(rpi-rgb-led-matrix VERSION 0.2.7 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -126,6 +126,8 @@ if(BUILD_TESTS)
         target_link_libraries(bulk-framebuffer-test PRIVATE rpi-rgb-led-matrix)
         add_test(NAME bulk-framebuffer-test COMMAND bulk-framebuffer-test)
     endif()
+    add_executable(light-compensation-test examples/light-compensation-test.cc)
+    add_test(NAME light-compensation-test COMMAND light-compensation-test)
     add_executable(refresh-timing-test examples/refresh-timing-test.cc)
     target_link_libraries(refresh-timing-test PRIVATE rpi-rgb-led-matrix)
     add_test(NAME refresh-timing-test COMMAND refresh-timing-test)

@@ -35,6 +35,7 @@
 #include "rp1/rp1_rio_backend.h"
 #include "thread.h"
 #include "framebuffer-internal.h"
+#include "light-compensation.h"
 #include "refresh-timing.h"
 #include "multiplex-mappers-internal.h"
 
@@ -108,6 +109,7 @@ public:
 
   bool GetRefreshTiming(RefreshTiming *out) const;
   void SetRefreshLimit(int limit_refresh_hz);
+  void SetBrightnessCompensation(bool on);
 
   uint64_t RequestOutputs(uint64_t output_bits);
   void OutputGPIO(uint64_t output_bits);
@@ -131,6 +133,7 @@ private:
   std::vector<FrameCanvas*> created_frames_;
   internal::PixelDesignatorMap *shared_pixel_mapper_;
   uint64_t user_output_bits_;
+  bool compensate_brightness_ = false;
 };
 
 using namespace internal;
@@ -176,6 +179,11 @@ public:
                              std::memory_order_relaxed);
   }
 
+  // Takes effect from the next refresh; safe to call from any thread.
+  void SetBrightnessCompensation(bool on) {
+    compensate_.store(on, std::memory_order_relaxed);
+  }
+
   // Copy of the refresh timing counters; safe to call from any thread.
   void GetRefreshTiming(RefreshTiming *out) const {
     out->refreshes = timing_refreshes_.load(std::memory_order_relaxed);
@@ -191,6 +199,8 @@ public:
     unsigned low_bit_sequence = 0;
     uint32_t largest_time = 0;
     gpio_bits_t last_gpio_bits = 0;
+    internal::LightCompensation light;
+    uint32_t requested_light_period = 0;
 
     // Let's start measure max time only after a we were running for a few
     // seconds to not pick up start-up glitches.
@@ -201,8 +211,16 @@ public:
     while (running()) {
       const uint32_t start_time_us = GetMicrosecondCounter();
 
+      const uint32_t light_period = compensate_.load(std::memory_order_relaxed)
+        ? target_frame_usec_.load(std::memory_order_relaxed) : 0;
+      if (light_period != requested_light_period) {
+        requested_light_period = light_period;
+        const bool scaled = internal::Framebuffer::SetScaledPulses(light_period != 0);
+        light.SetPeriod(scaled ? light_period : 0);
+      }
+
       static_cast<internal::Framebuffer *>(current_frame_->framebuffer())
-        ->DumpToMatrix(io_, start_bit_[low_bit_sequence % 4]);
+        ->DumpToMatrix(io_, start_bit_[low_bit_sequence % 4], &light);
 
       // SwapOnVSync() exchange.
       {
@@ -307,6 +325,7 @@ private:
   GPIO *const io_;
   const bool show_refresh_;
   std::atomic<uint32_t> target_frame_usec_;
+  std::atomic<bool> compensate_{false};
   const bool allow_busy_waiting_;
   uint32_t start_bit_[4];
 
@@ -550,6 +569,7 @@ bool RGBMatrix::Impl::StartRefresh() {
                                 params_.show_refresh_rate,
                                 params_.limit_refresh_rate_hz,
                                 !params_.disable_busy_waiting);
+    updater_->SetBrightnessCompensation(compensate_brightness_);
     // If we have multiple processors, the kernel
     // jumps around between these, creating some global flicker.
     // So let's tie it to the last CPU available.
@@ -616,6 +636,11 @@ bool RGBMatrix::Impl::GetRefreshTiming(RefreshTiming *out) const {
 void RGBMatrix::Impl::SetRefreshLimit(int limit_refresh_hz) {
   params_.limit_refresh_rate_hz = limit_refresh_hz < 1 ? 0 : limit_refresh_hz;
   if (updater_) updater_->SetRefreshLimit(params_.limit_refresh_rate_hz);
+}
+
+void RGBMatrix::Impl::SetBrightnessCompensation(bool on) {
+  compensate_brightness_ = on;
+  if (updater_) updater_->SetBrightnessCompensation(on);
 }
 
 uint64_t RGBMatrix::Impl::AwaitInputChange(int timeout_ms) {
@@ -908,6 +933,10 @@ bool RGBMatrix::GetRefreshTiming(RefreshTiming *out) const {
 
 void RGBMatrix::SetRefreshLimit(int limit_refresh_hz) {
   impl_->SetRefreshLimit(limit_refresh_hz);
+}
+
+void RGBMatrix::SetBrightnessCompensation(bool on) {
+  impl_->SetBrightnessCompensation(on);
 }
 
 uint64_t RGBMatrix::AwaitInputChange(int timeout_ms) {
