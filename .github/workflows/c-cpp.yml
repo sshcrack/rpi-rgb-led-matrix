@@ -4,7 +4,11 @@ on: [ push, pull_request ]
 
 jobs:
   content-streamer:
-    runs-on: ubuntu-24.04
+    # Compile the AArch64 MMIO path as well as running the GPIO-free tests.
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
     - uses: actions/checkout@v4
     - name: Configure hardware framebuffer tests without GPIO

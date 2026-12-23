@@ -1328,3 +1328,20 @@ A few people have stepped him to help:
 - https://github.com/marcmerlin is no expert on the codebase but is willing to merge safe looking and well tested patches
 - https://github.com/board707 has provided valuable technical expertise on new panel types and chips as well as ABC mode 5 code for newer panels
 - https://github.com/ty-porter and https://github.com/chrisgilldc have provided python binding expertise and help
+
+### Optional CPU-paced pixel clock on Raspberry Pi 3 Model B
+
+On a stock 1.2 GHz Pi 3 Model B running 64-bit Linux, set
+`RGB_MATRIX_PI3_CPU_PACING=1` with `--led-slowdown-gpio=3` to try a more
+stable shift clock under memory load. The normal clock spends six of its
+nine GPIO writes per pixel on delays. This mode uses Cortex-A53 instruction
+delays for those six writes. Row addressing, latching, final clock clear,
+PWM and color depth are unchanged.
+
+The library checks the device-tree model and maximum CPU frequency at
+startup and prints "Using Pi 3B CPU-paced pixel clock." when selected.
+Other boards (including 3B+), wide GPIO builds, other slowdown settings
+and missing identification files retain their existing timing. Use the
+performance CPU governor for consistent timing. As with all GPIO timings,
+verify the image on your particular panel and wiring. If you see stray
+pixels or color errors, unset the variable or set it to 0 and restart.
