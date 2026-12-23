@@ -52,10 +52,16 @@ public:
   inline int width() const { return width_; }
   inline int height() const { return height_; }
 
-  struct BulkGroup { long word; size_t begin, end; gpio_bits_t mask; };
+  // Bulk transfers visit pixels grouped by GPIO word. Groups whose pixels use
+  // the same bits share one pattern, so a transfer reads a few bytes per pixel
+  // instead of every PixelDesignator. On a Pi 3 those alone exceed most of the
+  // shared L2 cache, and the extra memory traffic slows down the refresh.
+  struct BulkBits { gpio_bits_t r_bit, g_bit, b_bit, mask; };
+  struct BulkGroup { uint32_t word, begin, count, pattern; };
   const std::vector<BulkGroup> &bulk_groups() const;
   const std::vector<int> &bulk_order() const { return bulk_order_; }
-  const PixelDesignator &at_index(int index) const { return buffer_[index]; }
+  // First of the group's "count" entries, in the order of bulk_order().
+  const BulkBits *bulk_bits(const BulkGroup &group) const { return &bulk_bits_[group.pattern]; }
 
   // All bits that set red/green/blue pixels; used for Fill().
   const PixelDesignator &GetFillColorBits() { return fill_bits_; }
@@ -64,6 +70,7 @@ private:
   mutable std::once_flag bulk_once_;
   mutable std::vector<int> bulk_order_;
   mutable std::vector<BulkGroup> bulk_groups_;
+  mutable std::vector<BulkBits> bulk_bits_;
   const int width_;
   const int height_;
   const PixelDesignator fill_bits_;  // Precalculated for fill.

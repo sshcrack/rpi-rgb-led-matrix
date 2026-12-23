@@ -20,6 +20,8 @@
 #include "framebuffer-internal.h"
 
 #include <algorithm>
+#include <map>
+#include <vector>
 #include <assert.h>
 #include <ctype.h>
 #include <math.h>
@@ -71,13 +73,22 @@ const std::vector<PixelDesignatorMap::BulkGroup> &PixelDesignatorMap::bulk_group
     std::stable_sort(bulk_order_.begin(), bulk_order_.end(), [this](int a, int b) {
       return buffer_[a].gpio_word < buffer_[b].gpio_word;
     });
+    std::map<std::vector<gpio_bits_t>, uint32_t> patterns;
     for (size_t i = 0; i < bulk_order_.size();) {
       const size_t begin = i;
       const long word = buffer_[bulk_order_[i]].gpio_word;
-      gpio_bits_t mask = ~gpio_bits_t(0);
-      do { mask &= buffer_[bulk_order_[i++]].mask; }
-      while (i < bulk_order_.size() && buffer_[bulk_order_[i]].gpio_word == word);
-      bulk_groups_.push_back({word, begin, i, mask});
+      std::vector<gpio_bits_t> key;
+      for (; i < bulk_order_.size() && buffer_[bulk_order_[i]].gpio_word == word; ++i) {
+        const PixelDesignator &d = buffer_[bulk_order_[i]];
+        key.insert(key.end(), {d.r_bit, d.g_bit, d.b_bit, d.mask});
+      }
+      const auto found = patterns.emplace(key, uint32_t(bulk_bits_.size()));
+      if (found.second) {
+        for (size_t k = 0; k < key.size(); k += 4)
+          bulk_bits_.push_back({key[k], key[k + 1], key[k + 2], key[k + 3]});
+      }
+      bulk_groups_.push_back({uint32_t(word), uint32_t(begin), uint32_t(i - begin),
+                              found.first->second});
     }
   });
   return bulk_groups_;
@@ -950,9 +961,12 @@ void Framebuffer::SetRGB(int x, int y, int w, int h, const uint8_t *rgb) {
   const int first = kBitPlanes - pwm_bits_;
   for (const auto &group : groups) {
     gpio_bits_t planes[kBitPlanes] = {};
-    for (size_t i = group.begin; i < group.end; ++i) {
-      const int index = order[i];
-      const auto &d = map->at_index(index);
+    gpio_bits_t keep = ~gpio_bits_t(0);
+    const PixelDesignatorMap::BulkBits *bits = map->bulk_bits(group);
+    for (uint32_t i = 0; i < group.count; ++i) {
+      const int index = order[group.begin + i];
+      const auto &d = bits[i];
+      keep &= d.mask;
       const uint8_t *p = rgb + size_t(index) * 3;
       const uint16_t red = bulk_colors_[p[0]], green = bulk_colors_[p[1]], blue = bulk_colors_[p[2]];
       for (int bit = first; bit < kBitPlanes; ++bit) {
@@ -964,8 +978,11 @@ void Framebuffer::SetRGB(int x, int y, int w, int h, const uint8_t *rgb) {
       }
     }
     gpio_bits_t *out = bitplane_buffer_ + group.word + columns_ * first;
-    for (int bit = first; bit < kBitPlanes; ++bit, out += columns_)
-      *out = (*out & group.mask) | planes[bit];
+    for (int bit = first; bit < kBitPlanes; ++bit, out += columns_) {
+      const gpio_bits_t value = (*out & keep) | planes[bit];
+      // Unchanged words stay clean in the cache and need no write-back.
+      if (*out != value) *out = value;
+    }
   }
 }
 
@@ -1231,9 +1248,10 @@ void Framebuffer::GetRGB(int x, int y, int w, int h, uint8_t *rgb) const {
     gpio_bits_t planes[kBitPlanes];
     const gpio_bits_t *in = bitplane_buffer_ + group.word + columns_ * first;
     for (int bit = first; bit < kBitPlanes; ++bit, in += columns_) planes[bit] = *in;
-    for (size_t i = group.begin; i < group.end; ++i) {
-      const int index = order[i];
-      const auto &d = map->at_index(index);
+    const PixelDesignatorMap::BulkBits *bits = map->bulk_bits(group);
+    for (uint32_t i = 0; i < group.count; ++i) {
+      const int index = order[group.begin + i];
+      const auto &d = bits[i];
       uint16_t red = 0, green = 0, blue = 0;
       for (int bit = first; bit < kBitPlanes; ++bit) {
         const gpio_bits_t plane = planes[bit];
