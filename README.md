@@ -28,6 +28,9 @@ that adds the following to the upstream library:
     package (`find_package(rpi-rgb-led-matrix)`). It works with vcpkg.
   * **Bulk RGB frame writes and reads** (`SetRGB()`, `GetRGB()`; see
     [below](#bulk-rgb-frame-writes-and-reads)).
+  * **Steadier brightness when the Pi is busy**: a refresh limit you can change
+    at runtime, refresh timing counters, and brightness compensation (see
+    [below](#steady-brightness-under-load)).
   * `ContentStreamer` additions, such as peeking at the next frame.
   * **A [cross-compilation guide](#cross-compiling-for-the-raspberry-pi)** for
     building on a desktop and running on the Pi.
@@ -327,6 +330,43 @@ scalar writes across panel layouts, mappings, brightness and color settings. Run
 `./build/bulk-framebuffer-test --benchmark` for isolated full-frame write/readback
 timings without opening GPIO. This measures conversion cost, not panel refresh
 rate or whole-application FPS.
+
+## Steady brightness under load
+
+The time each LED is lit per refresh is fixed, so brightness follows the refresh
+rate. On a Raspberry Pi 3, memory traffic from other programs delays the GPIO
+writes. Starting a program or writing to the SD card can stretch a single
+refresh from 10 ms to 18-25 ms, which shows as a flicker. Two settings on
+`RGBMatrix` reduce it; use them together:
+
+```cpp
+matrix->SetRefreshLimit(80);              // or --led-limit-refresh=80
+matrix->SetBrightnessCompensation(true);  // off by default
+```
+
+  * **`SetRefreshLimit(hz)`** pads every refresh to the same length, which hides
+    small delays. Choose a rate about 20 % below what the panel reaches without
+    a limit (`--led-show-refresh`). The panel gets dimmer by about as much.
+  * **`SetBrightnessCompensation(true)`** handles refreshes that still take
+    longer. Each row is lit in proportion to the time since it was last lit,
+    from 0.75 to 1.75 times the normal time. It needs a refresh limit.
+
+Measured on a Raspberry Pi 3 Model B with a 128x128 panel, a bright test picture
+and a program started about once a second, filmed with a fixed exposure:
+
+|                                | Flicker (rms, averaged over 0.1 s) | Deepest dip |
+|--------------------------------|-----------------------------------:|------------:|
+| no limit                       |                              8.8 % |        42 % |
+| 80 Hz limit                    |                              3.6 % |        27 % |
+| 80 Hz limit and compensation   |                              1.4 % |        17 % |
+
+Large delays are softened, not removed, and the longer flash can look brighter
+for a moment. Compensation needs the hardware pulses (output enable on GPIO 18
+or 12, no `--led-no-hardware-pulse`). It has no effect on a Raspberry Pi 5 or in
+the emulator.
+
+`GetRefreshTiming()` returns counters and a histogram of the refresh times. They
+show timing only: check changes to the GPIO speed by looking at the picture.
 
 <!-- ======================= END OF FORK README ======================= -->
 
