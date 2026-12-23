@@ -342,6 +342,13 @@ public:
   // the refresh, as long as it still fits the period.
   void SetRefreshLimit(int limit_refresh_hz);
 
+  // Hides refreshes that take longer than the refresh limit's period, which
+  // needs a limit: each row is lit in proportion to the time since its previous
+  // flash (0.75 to 1.75 times the normal time), so its brightness stays the
+  // same. Off by default. Needs the hardware pulses of a Pi up to 4 (GPIO 18 or
+  // 12 as output enable); otherwise it has no effect.
+  void SetBrightnessCompensation(bool on);
+
   // Request user writable GPIO bits.
   // This allows to request a bitmap of GPIO-bits to be used by the user for
   // writing.
