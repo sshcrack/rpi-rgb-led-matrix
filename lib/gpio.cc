@@ -17,6 +17,7 @@
 #include <inttypes.h>
 
 #include "gpio.h"
+#include "light-compensation.h"
 
 #include <assert.h>
 #include <fcntl.h>
@@ -754,10 +755,28 @@ public:
     } else {
       assert(false); // should've been caught by CanHandle()
     }
-    InitPWMDivider((base/2) / PWM_BASE_TIME_NS);
+    divider_ = (base/2) / PWM_BASE_TIME_NS;
+    InitPWMDivider(divider_);
     for (size_t i = 0; i < specs.size(); ++i) {
       pwm_range_.push_back(2 * specs[i] / base);
     }
+    PrepareScaledPulses();
+  }
+
+  bool SetScaledPulses(bool on) override {
+    if (on == scaled_) return scaled_;
+    WaitPulseFinished();
+    InitPWMDivider(on ? scaled_divider_ : divider_);
+    scaled_ = on;
+    return scaled_;
+  }
+
+  void SendScaledPulse(int c, int level) override {
+    const ScaledPulse &p =
+      scaled_pulses_[c * internal::LightCompensation::kLevels + level];
+    s_PWM_registers[PWM_RNG1] = p.range;
+    for (int i = 0; i < p.count; ++i) *fifo_ = p.range;
+    StartPulse(p.sleep_hint_us);
   }
 
   virtual void SendPulse(int c) {
@@ -782,6 +801,11 @@ public:
       *fifo_ = pwm_range_[c] / 8;
     }
 
+    StartPulse(sleep_hints_us_[c]);
+  }
+
+  // Ends the pulse whose data is in the fifo, and starts it.
+  void StartPulse(int sleep_hint_us) {
     /*
      * We need one value at the end to have it go back to
      * default state (otherwise it just repeats the last
@@ -799,7 +823,7 @@ public:
      */
     *fifo_ = 0;
 
-    sleep_hint_us_ = sleep_hints_us_[c];
+    sleep_hint_us_ = sleep_hint_us;
     start_time_ = *s_Timer1Mhz;
     triggered_ = true;
     s_PWM_registers[PWM_CTL] = PWM_CTL_USEF1 | PWM_CTL_PWEN1 | PWM_CTL_POLA1;
@@ -844,6 +868,33 @@ public:
   }
 
 private:
+  // One pulse is "count" back-to-back periods of "range" PWM clocks.
+  struct ScaledPulse { uint32_t range; int count; int sleep_hint_us; };
+
+  // Scaled pulses run on a faster PWM clock, so also the short pulses of the
+  // low bit planes can be lengthened in small steps.
+  void PrepareScaledPulses() {
+    typedef internal::LightCompensation Light;
+    scaled_divider_ = divider_ / 4 < 2 ? 2 : divider_ / 4;
+    for (size_t i = 0; i < pwm_range_.size(); ++i) {
+      const uint64_t normal = uint64_t(pwm_range_[i]) * divider_;
+      for (int level = 0; level < Light::kLevels; ++level) {
+        const uint64_t ticks = normal * (Light::kMinSteps + level);
+        const uint32_t clocks = (ticks + Light::kSteps * scaled_divider_ / 2)
+          / (Light::kSteps * scaled_divider_);
+        ScaledPulse p;
+        // As in SendPulse(): short periods, as the end waits for a whole one.
+        p.count = clocks < 64 ? 1 : clocks < 256 ? 4 : 8;
+        p.range = (clocks + p.count / 2) / p.count;
+        if (p.range < 2) p.range = 2;
+        p.sleep_hint_us = int(uint64_t(p.range) * p.count * scaled_divider_
+                              * PWM_BASE_TIME_NS / 1000)
+          - int(JitterAllowanceMicroseconds());
+        scaled_pulses_.push_back(p);
+      }
+    }
+  }
+
   void SetGPIOMode(volatile uint32_t *gpioReg, unsigned gpio, unsigned mode) {
     const int reg = gpio / 10;
     const int mode_pos = (gpio % 10) * 3;
@@ -857,6 +908,11 @@ private:
 
     // reset PWM clock
     s_CLK_registers[CLK_PWMCTL] = CLK_PASSWD | CLK_CTL_KILL;
+    // The divider must not change while the clock still runs.
+    const uint32_t kill_time = *s_Timer1Mhz;
+    while ((s_CLK_registers[CLK_PWMCTL] & CLK_CTL_BUSY)
+           && *s_Timer1Mhz - kill_time < 100) {
+    }
 
     // set PWM clock source as 500 MHz PLLD
     s_CLK_registers[CLK_PWMCTL] = CLK_PASSWD | CLK_CTL_SRC(CLK_CTL_SRC_PLLD);
@@ -871,6 +927,10 @@ private:
   }
 
 private:
+  uint32_t divider_;
+  uint32_t scaled_divider_;
+  bool scaled_ = false;
+  std::vector<ScaledPulse> scaled_pulses_;
   std::vector<uint32_t> pwm_range_;
   std::vector<int> sleep_hints_us_;
   volatile uint32_t *fifo_;

@@ -70,6 +70,8 @@ private:
   std::vector<PixelDesignator> buffer_;
 };
 
+class LightCompensation;
+
 // Internal representation of the frame-buffer that as well can
 // write itself to GPIO.
 // Our internal memory layout mimicks as much as possible what needs to be
@@ -128,7 +130,13 @@ public:
   }
   uint8_t brightness() override { return brightness_; }
 
-  virtual void DumpToMatrix(GPIO *io, int pwm_bits_to_show);
+  // With "light" enabled, each row is lit for as long as it asks for. That
+  // needs SetScaledPulses(true) to have succeeded.
+  virtual void DumpToMatrix(GPIO *io, int pwm_bits_to_show,
+                            LightCompensation *light = NULL);
+
+  // Switches the output enable pulses; see PinPulser::SetScaledPulses().
+  static bool SetScaledPulses(bool on);
 
   void Serialize(const char **data, size_t *len) const override;
   bool Deserialize(const char *data, size_t len) override;

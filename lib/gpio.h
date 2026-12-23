@@ -173,6 +173,16 @@ public:
   // Send a pulse with a given length (index into nano_wait_spec array).
   virtual void SendPulse(int time_spec_number) = 0;
 
+  // Prepare for SendScaledPulse(), or go back to exact standard pulses. Call
+  // between refreshes. Returns if scaled pulses are now available.
+  virtual bool SetScaledPulses(bool on) { (void)on; return false; }
+
+  // Like SendPulse(), but with the length of a LightCompensation level.
+  virtual void SendScaledPulse(int time_spec_number, int level) {
+    (void)level;
+    SendPulse(time_spec_number);
+  }
+
   // If SendPulse() is asynchronously implemented, wait for pulse to finish.
   virtual void WaitPulseFinished() {}
 };
