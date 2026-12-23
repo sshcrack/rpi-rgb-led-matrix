@@ -28,6 +28,8 @@ that adds the following to the upstream library:
     package (`find_package(rpi-rgb-led-matrix)`). It works with vcpkg.
   * **Bulk RGB frame writes and reads** (`SetRGB()`, `GetRGB()`; see
     [below](#bulk-rgb-frame-writes-and-reads)).
+  * **[Optional CPU pacing on Raspberry Pi 3 Model B](#optional-cpu-pacing-on-raspberry-pi-3-model-b)**
+    to reduce refresh jitter under memory load.
   * `ContentStreamer` additions, such as peeking at the next frame.
   * **A [cross-compilation guide](#cross-compiling-for-the-raspberry-pi)** for
     building on a desktop and running on the Pi.
@@ -327,6 +329,35 @@ scalar writes across panel layouts, mappings, brightness and color settings. Run
 `./build/bulk-framebuffer-test --benchmark` for isolated full-frame write/readback
 timings without opening GPIO. This measures conversion cost, not panel refresh
 rate or whole-application FPS.
+
+## Optional CPU pacing on Raspberry Pi 3 Model B
+
+If your panel uses `--led-slowdown-gpio=3` and occasionally dims or flickers
+under load, try `RGB_MATRIX_PI3_CPU_PACING=1` (available since v0.2.5).
+At slowdown 3, six of the nine GPIO writes per pixel add delays. This
+mode replaces those six writes with a short Cortex-A53 instruction loop
+to reduce bus traffic. Row addressing, latching, the final clock clear,
+PWM and color depth stay unchanged.
+
+For example, on the tested 128×128 display with two parallel chains of two
+64×64 panels each, run this from the repository root after building the demo:
+
+```sh
+sudo env RGB_MATRIX_PI3_CPU_PACING=1 ./examples-api-use/demo \
+  --led-rows=64 --led-cols=64 --led-chain=2 --led-parallel=2 \
+  --led-slowdown-gpio=3 --led-show-refresh -D0
+```
+
+Look for `Using Pi 3B CPU-paced pixel clock.` on startup. The library only
+selects this mode for an AArch64 build with standard GPIO width, slowdown 3,
+and a Raspberry Pi 3 Model B (excluding the B+) reporting a maximum CPU
+frequency of 1.2 GHz. If detection fails, the usual GPIO delays stay in use.
+
+Keep the CPU governor on `performance` while testing because the delay depends
+on CPU speed. Check your panel for stray pixels or incorrect colors under load.
+To restore the usual timing, set `RGB_MATRIX_PI3_CPU_PACING=0` and restart
+the application. The library defaults to the usual timing unless the
+application or its environment requests CPU pacing.
 
 <!-- ======================= END OF FORK README ======================= -->
 
@@ -648,34 +679,6 @@ https://github.com/hzeller/rpi-rgb-led-matrix/issues/1773
 
 A Raspberry Pi 3 or Pi4 might even need higher values for the panels to be
 happy.
-
-##### Optional CPU pacing on Raspberry Pi 3 Model B
-
-If your panel uses `--led-slowdown-gpio=3` and occasionally dims or flickers
-under load, try `RGB_MATRIX_PI3_CPU_PACING=1` (available since v0.2.5).
-This replaces repeated GPIO writes used for pixel clock delays with a short
-CPU loop. It reduces bus traffic without changing the PWM settings or image
-resolution.
-
-For example, on the tested 128×128 display with two parallel chains of two
-64×64 panels each, run this from the repository root after building the demo:
-
-```sh
-sudo env RGB_MATRIX_PI3_CPU_PACING=1 ./examples-api-use/demo \
-  --led-rows=64 --led-cols=64 --led-chain=2 --led-parallel=2 \
-  --led-slowdown-gpio=3 --led-show-refresh -D0
-```
-
-Look for `Using Pi 3B CPU-paced pixel clock.` on startup. The library only
-selects this mode for an AArch64 build with standard GPIO width, slowdown 3,
-and a Raspberry Pi 3 Model B (excluding the B+) reporting a maximum CPU
-frequency of 1.2 GHz. If detection fails, the usual GPIO delays stay in use.
-
-Keep the CPU governor on `performance` while testing because the delay depends
-on CPU speed. Check your panel for stray pixels or incorrect colors under load.
-To restore the usual timing, set `RGB_MATRIX_PI3_CPU_PACING=0` and restart
-the application. The library defaults to the usual timing unless the
-application or its environment requests CPU pacing.
 
 #### Panel Connection
 The next most important flags describe the type and number of displays connected
@@ -1356,20 +1359,3 @@ A few people have stepped him to help:
 - https://github.com/marcmerlin is no expert on the codebase but is willing to merge safe looking and well tested patches
 - https://github.com/board707 has provided valuable technical expertise on new panel types and chips as well as ABC mode 5 code for newer panels
 - https://github.com/ty-porter and https://github.com/chrisgilldc have provided python binding expertise and help
-
-### Optional CPU-paced pixel clock on Raspberry Pi 3 Model B
-
-On a stock 1.2 GHz Pi 3 Model B running 64-bit Linux, set
-`RGB_MATRIX_PI3_CPU_PACING=1` with `--led-slowdown-gpio=3` to try a more
-stable shift clock under memory load. The normal clock spends six of its
-nine GPIO writes per pixel on delays. This mode uses Cortex-A53 instruction
-delays for those six writes. Row addressing, latching, final clock clear,
-PWM and color depth are unchanged.
-
-The library checks the device-tree model and maximum CPU frequency at
-startup and prints "Using Pi 3B CPU-paced pixel clock." when selected.
-Other boards (including 3B+), wide GPIO builds, other slowdown settings
-and missing identification files retain their existing timing. Use the
-performance CPU governor for consistent timing. As with all GPIO timings,
-verify the image on your particular panel and wiring. If you see stray
-pixels or color errors, unset the variable or set it to 0 and restart.
